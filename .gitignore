@@ -7,3 +7,7 @@ data/
 # HW4: reports, clean data and audit files must be submitted
 !hw04/data/
 !hw04/**/*.csv
+
+# HW8: the app's data must be pushed for Streamlit Community Cloud
+!hw08/data/
+!hw08/**/*.csv
