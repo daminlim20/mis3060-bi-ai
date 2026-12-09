@@ -11,3 +11,7 @@ data/
 # HW8: the app's data must be pushed for Streamlit Community Cloud
 !hw08/data/
 !hw08/**/*.csv
+
+# ICE14: the app's data must be pushed for Streamlit Community Cloud
+!ice14/data/
+!ice14/**/*.csv

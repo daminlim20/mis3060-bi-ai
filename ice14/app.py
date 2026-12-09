@@ -1,0 +1,214 @@
+"""ICE 14 Task 5: Final Trades scorecard (Streamlit).
+
+Scores the 2025 CNBC Halftime Report "Final Trades" picks against SPY over the long run.
+All numbers come from the functions in market.py; app.py only filters and displays them.
+Run with:  streamlit run app.py
+"""
+from datetime import date, timedelta
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+
+import market as m
+
+BLUE, ORANGE, GRAY = "#2a6fdb", "#e8833a", "#8a8f98"
+
+st.set_page_config(page_title="Final Trades Scorecard", page_icon="📈", layout="wide")
+
+
+# ---------- helpers ----------
+def money(x: float) -> str:
+    """$1,234 or -$1,041 (minus sign before the dollar sign)."""
+    return f"-${abs(x):,.0f}" if x < 0 else f"${x:,.0f}"
+
+
+def pct(x: float, sign: bool = True) -> str:
+    if pd.isna(x):
+        return "n/a"
+    return f"{x:+.1%}" if sign else f"{x:.1%}"
+
+
+@st.cache_data(ttl=6 * 60 * 60, show_spinner="Loading prices...")   # remember the result for 6 hours
+def load_all(live: bool):
+    trades = m.load_trades()
+    tickers = sorted(set(trades["ticker"]) | {m.BENCH})
+    end = (date.today() + timedelta(days=1)).isoformat()
+    prices, source = m.get_prices(tickers, m.PRICE_START, end, live=live)
+    return trades, prices, source
+
+
+@st.cache_data(ttl=6 * 60 * 60)
+def returns_for(trades, prices, days):
+    return m.mention_returns(trades, prices, days), m.skipped_mentions(trades, prices, days)
+
+
+@st.cache_data(ttl=6 * 60 * 60)
+def curves_for(trades, prices):
+    return m.holding_curve(trades, prices), m.portfolio_curve(trades, prices)
+
+
+# ---------- sidebar ----------
+st.sidebar.header("Settings")
+live = st.sidebar.toggle("Try live prices (Yahoo Finance)", value=False,
+                         help="About 300 tickers: the download is slow. Falls back to the snapshot if it fails.")
+horizon_label = st.sidebar.radio("Holding period", list(m.HORIZONS), index=2)
+horizon_days = m.HORIZONS[horizon_label]
+
+trades_all, prices, source = load_all(live)
+analysts = sorted(trades_all["guest"].unique())
+chosen = st.sidebar.multiselect("Analysts to include", analysts, default=analysts)
+
+# ---------- title and captions ----------
+st.title("📈 CNBC Halftime Report Final Trades: do the 2025 picks beat the market?")
+st.caption("$1,000 into every 2025 Final Trade, bought at the close on the episode date (or the next "
+           "trading day) and compared with SPY bought and sold on the same dates.")
+
+trades = trades_all[trades_all["guest"].isin(chosen)]
+last_price = prices["date"].max().date()
+
+if trades.empty:
+    st.warning("No mentions match the filters. Select at least one analyst in the sidebar.")
+    st.info("Educational analysis, not investment advice.")
+    st.stop()
+
+r, skipped = returns_for(trades, prices, horizon_days)
+s = m.summary(r)
+reasons = skipped["reason"].value_counts()
+reason_text = "; ".join(f"{n} {why}" for why, n in reasons.items()) or "none skipped"
+
+st.markdown(f"**Prices:** {source} · last price date **{last_price:%Y-%m-%d}** · "
+            f"**{s['mentions']} of {len(trades)} mentions included** for {horizon_label.lower()} "
+            f"(skipped: {reason_text}).")
+if live and not source.startswith("live"):
+    st.caption("Live download failed or was incomplete, so the snapshot is used instead.")
+
+if s["mentions"] == 0:
+    st.warning("None of the selected mentions have a full holding period yet. Try a shorter holding period.")
+    st.info("Educational analysis, not investment advice.")
+    st.stop()
+
+# ---------- KPI cards ----------
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Mentions included", f"{s['mentions']:,}")
+c2.metric("Average return", pct(s["avg_return"]),
+          delta=f"{pct(s['avg_excess'])} vs SPY", delta_color="normal")
+c3.metric("Share that beat SPY", pct(s["hit_rate"], sign=False))
+c4.metric("Total P&L ($1,000 each)", money(s["pnl"]))
+
+# ---------- tabs ----------
+tab1, tab2, tab3, tab4 = st.tabs(["Holding period", "Follow the picks", "Analysts", "Mentions"])
+curve, port = curves_for(trades, prices)
+
+with tab1:
+    if curve.empty or curve["mentions"].iloc[0] == 0:
+        st.warning("No selected mention has been held for 12 months yet, so the curve can't be drawn.")
+    else:
+        gap = curve["avg_excess"].iloc[-1]
+        trend = "widens" if abs(gap) > abs(curve["avg_excess"].iloc[0]) else "narrows"
+        lead = "beat" if gap > 0 else "trail"
+        title = (f"Picks {lead} SPY by {abs(gap):.1%} after 12 months; "
+                 f"the gap {trend} the longer you hold")
+        long = curve.melt(id_vars="months", value_vars=["avg_return", "avg_spy_return"],
+                          var_name="series", value_name="avg")
+        long["series"] = long["series"].map({"avg_return": "Final Trades picks", "avg_spy_return": "SPY"})
+        fig = px.line(long, x="months", y="avg", color="series", markers=True, title=title,
+                      color_discrete_map={"Final Trades picks": BLUE, "SPY": GRAY},
+                      labels={"months": "Months held", "avg": "Average return", "series": ""})
+        fig.update_traces(line_width=2, marker_size=9,
+                          hovertemplate="%{x} months: %{y:.1%}<extra>%{fullData.name}</extra>")
+        fig.update_layout(yaxis_tickformat=".0%", xaxis_tickvals=curve["months"], hovermode="x unified")
+        st.plotly_chart(fig, width="stretch")
+        show = curve.rename(columns={"months": "Months", "trading_days": "Trading days", "mentions": "Mentions",
+                                     "avg_return": "Avg return", "avg_spy_return": "Avg SPY return",
+                                     "avg_excess": "Avg excess", "hit_rate": "Beat SPY", "pnl": "Total P&L"})
+        st.dataframe(show.style.format({"Avg return": "{:+.2%}", "Avg SPY return": "{:+.2%}",
+                                        "Avg excess": "{:+.2%}", "Beat SPY": "{:.1%}", "Total P&L": money}),
+                     hide_index=True, width="stretch")
+        st.caption(f"Uses the same {int(curve['mentions'].iloc[0])} mentions at every point: only those "
+                   "already held 12 months, so the curve shows the effect of holding longer, not a changing set of picks.")
+
+with tab2:
+    if port.empty:
+        st.warning("No selected mention has a price on its entry day.")
+    else:
+        last = port.iloc[-1]
+        inv, pv, sv = last["invested"], last["picks_value"], last["spy_value"]
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Dollars invested", money(inv), help=f"{inv / m.STAKE:.0f} mentions × $1,000")
+        k2.metric("Picks portfolio", money(pv), delta=pct(pv / inv - 1))
+        k3.metric("Same dollars in SPY", money(sv), delta=pct(sv / inv - 1))
+        diff = pv - sv
+        title = (f"Following every pick left you {money(abs(diff))} "
+                 f"{'ahead of' if diff > 0 else 'behind'} simply buying SPY")
+        fig = go.Figure()
+        fig.add_scatter(x=port["date"], y=port["picks_value"], name="Picks portfolio", line=dict(color=BLUE, width=2))
+        fig.add_scatter(x=port["date"], y=port["spy_value"], name="Same dollars in SPY", line=dict(color=GRAY, width=2))
+        fig.add_scatter(x=port["date"], y=port["invested"], name="Dollars invested",
+                        line=dict(color="#444", width=2, dash="dot"))
+        fig.update_traces(hovertemplate="%{x|%b %d, %Y}: $%{y:,.0f}<extra>%{fullData.name}</extra>")
+        fig.update_layout(title=title, yaxis_tickprefix="$", yaxis_tickformat=",.0f",
+                          hovermode="x unified", legend_title_text="", xaxis_title=None, yaxis_title="Value")
+        st.plotly_chart(fig, width="stretch")
+        st.caption("$1,000 into every mention at its entry close, never sold. Companies that stop trading "
+                   "(acquired or delisted) are carried at their last price.")
+
+with tab3:
+    min_n = st.slider("Minimum number of mentions per analyst", 1, 30, 5)
+    by = (r.groupby("guest")
+           .agg(mentions=("mention_id", "count"), avg_return=("return", "mean"),
+                avg_excess=("excess", "mean"), hit_rate=("beat_spy", "mean"), pnl=("pnl", "sum"))
+           .reset_index())
+    by = by[by["mentions"] >= min_n].sort_values("avg_excess")
+    if by.empty:
+        st.warning("No analyst has that many mentions in this holding period. Lower the slider.")
+    else:
+        n_beat = int((by["avg_excess"] > 0).sum())
+        title = f"{n_beat} of {len(by)} analysts beat SPY on average over {horizon_label.lower()}"
+        by["result"] = by["avg_excess"].apply(lambda x: "Beat SPY" if x > 0 else "Trailed SPY")
+        fig = px.bar(by, x="avg_excess", y="guest", orientation="h", color="result", title=title,
+                     color_discrete_map={"Beat SPY": BLUE, "Trailed SPY": ORANGE},
+                     custom_data=["mentions"],
+                     labels={"avg_excess": "Average excess return vs SPY", "guest": "", "result": ""})
+        fig.update_traces(hovertemplate="%{y}: %{x:+.1%} vs SPY (%{customdata[0]} mentions)<extra></extra>")
+        fig.update_layout(xaxis_tickformat="+.0%", height=max(300, 28 * len(by) + 120),
+                          yaxis={"categoryorder": "array", "categoryarray": by["guest"].tolist()})
+        st.plotly_chart(fig, width="stretch")
+        table = by.drop(columns="result").sort_values("avg_excess", ascending=False).rename(columns={
+            "guest": "Analyst", "mentions": "Mentions", "avg_return": "Avg return",
+            "avg_excess": "Avg excess", "hit_rate": "Beat SPY", "pnl": "Total P&L"})
+        st.dataframe(table.style.format({"Avg return": "{:+.2%}", "Avg excess": "{:+.2%}",
+                                         "Beat SPY": "{:.1%}", "Total P&L": money}),
+                     hide_index=True, width="stretch")
+
+with tab4:
+    share_neg = (r["excess"] < 0).mean()
+    title = f"{share_neg:.0%} of mentions trailed SPY over {horizon_label.lower()}"
+    fig = px.histogram(r, x="excess", nbins=50, title=title, color_discrete_sequence=[BLUE],
+                       labels={"excess": "Excess return vs SPY"})
+    fig.add_vline(x=0, line_width=2, line_dash="dash", line_color="#444")
+    fig.update_traces(marker_line_color="white", marker_line_width=1,
+                      hovertemplate="%{x}: %{y} mentions<extra></extra>")
+    fig.update_layout(xaxis_tickformat="+.0%", yaxis_title="Mentions", bargap=0.02)
+    st.plotly_chart(fig, width="stretch")
+
+    cols = ["episode_date", "guest", "ticker", "company", "entry_date", "exit_date",
+            "return", "spy_return", "excess", "pnl"]
+    fmt = {"return": "{:+.1%}", "spy_return": "{:+.1%}", "excess": "{:+.1%}", "pnl": money,
+           "episode_date": "{:%Y-%m-%d}", "entry_date": "{:%Y-%m-%d}", "exit_date": "{:%Y-%m-%d}"}
+    b, w = st.columns(2)
+    with b:
+        st.subheader("Best 10 (excess vs SPY)")
+        st.dataframe(r.nlargest(10, "excess")[cols].style.format(fmt), hide_index=True, width="stretch")
+    with w:
+        st.subheader("Worst 10 (excess vs SPY)")
+        st.dataframe(r.nsmallest(10, "excess")[cols].style.format(fmt), hide_index=True, width="stretch")
+
+    with st.expander("All mentions"):
+        all_rows = r.sort_values("episode_date")
+        st.dataframe(all_rows[cols].style.format(fmt), hide_index=True, width="stretch")
+        st.download_button("Download as CSV", all_rows.to_csv(index=False).encode("utf-8"),
+                           file_name=f"final_trades_{horizon_days or 'latest'}d.csv", mime="text/csv")
+
+st.info("Educational analysis, not investment advice.")
