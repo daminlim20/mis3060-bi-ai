@@ -89,8 +89,7 @@ with st.sidebar:
 
 # ---------- title and captions ----------
 st.title("📈 CNBC Halftime Report Final Trades: do the 2025 picks beat the market?")
-st.caption("Independent student project, not affiliated with or endorsed by CNBC. "
-           "$1,000 into every 2025 Final Trade, bought at the close on the episode date (or the next "
+st.caption("$1,000 into every 2025 Final Trade, bought at the close on the episode date (or the next "
            "trading day) and compared with SPY bought and sold on the same dates.")
 
 trades = trades_all[trades_all["guest"].isin(chosen)]
@@ -238,7 +237,7 @@ with tab2:
         fig.add_scatter(x=port["date"], y=port["picks_value"], name="Picks portfolio", line=dict(color=BLUE, width=2))
         fig.add_scatter(x=port["date"], y=port["spy_value"], name="Same dollars in SPY", line=dict(color=GRAY, width=2))
         fig.add_scatter(x=port["date"], y=port["invested"], name="Dollars invested",
-                        line=dict(color="#c9ced6", width=2, dash="dot"))
+                        line=dict(color="#444", width=2, dash="dot"))
         fig.update_traces(hovertemplate="%{x|%b %d, %Y}: $%{y:,.0f}<extra>%{fullData.name}</extra>")
         fig.update_layout(title=title, yaxis_tickprefix="$", yaxis_tickformat=",.0f",
                           hovermode="x unified", legend_title_text="", xaxis_title=None, yaxis_title="Value")
@@ -303,8 +302,8 @@ with tab4:
     title = f"{share_neg:.0%} of mentions trailed SPY over {horizon_label.lower()}"
     fig = px.histogram(r, x="excess", nbins=50, title=title, color_discrete_sequence=[BLUE],
                        labels={"excess": "Excess return vs SPY"})
-    fig.add_vline(x=0, line_width=2, line_dash="dash", line_color="#c9ced6")
-    fig.update_traces(marker_line_color="#0B1F3A", marker_line_width=1,
+    fig.add_vline(x=0, line_width=2, line_dash="dash", line_color="#444")
+    fig.update_traces(marker_line_color="white", marker_line_width=1,
                       hovertemplate="%{x}: %{y} mentions<extra></extra>")
     fig.update_layout(xaxis_tickformat="+.0%", yaxis_title="Mentions", bargap=0.02)
     st.plotly_chart(fig, width="stretch")
@@ -380,7 +379,7 @@ with tab5:
             sub = mk[mk["label"] == lab]
             if len(sub):
                 fig.add_scatter(x=sub["entry_date"], y=sub["px"], mode="markers", name=lab,
-                                marker=dict(color=col, size=11, line=dict(color="#0B1F3A", width=2)),
+                                marker=dict(color=col, size=11, line=dict(color="white", width=2)),
                                 customdata=sub[["guest"]], hovertemplate="%{x|%b %d, %Y}: picked by "
                                 "%{customdata[0]} at $%{y:,.2f}<extra></extra>")
         fig.update_layout(title=f"{tk} is {'up' if up >= 0 else 'down'} {abs(up):.0%} since the start of 2025 "
