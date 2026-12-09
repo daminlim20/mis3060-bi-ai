@@ -1,6 +1,6 @@
 # HW8: Wildcat Capital Insights (Multi-Page Streamlit App)
 
-**Live app:** `https://<your-app-name>.streamlit.app`  ← *paste your Streamlit Community Cloud URL here*
+**Live app:** https://mis3060-bi-ai-ruvjf3keya9wnko5lhatyu.streamlit.app/
 
 The app rebuilds my Assignment 7 Power BI report ("Where did 2024 growth come from?") as a public web app. It adds advisor and client drill-downs, and every KPI comes from one tested Python module.
 
@@ -87,7 +87,7 @@ The full-precision values are asserted in `test_firm_2024_kpis` and `test_growth
 | 8 | Low | `active_alpha_ytd.fillna(0)` kept a missing alpha's AUM in the denominator (0 such rows today). | **Fix:** `alpha_num` and `alpha_den` both use rows with `is_return_suspect = 0` and a non-missing alpha. Values unchanged (firm 1.45%). |
 | 9 | Low | AUM change of exactly 0 would print "New money drove nan%"; `flow_share` could be inf. | **Fix:** neutral "AUM was unchanged" headline; `flow_share` only when the segment grew. Tested in `test_headline_zero_change`. |
 | 10 | Low | `numpy` is imported but not listed; versions are lower bounds only. | **Partly fixed:** added `numpy>=1.26`. **Won't add upper bounds:** the assignment asks for minimum versions, and Claude Code confirmed the current releases (pandas 3.1, plotly 7.2) pass all tests. |
-| 11 | Low | README app URL is a placeholder. | **Fix after deploying:** paste the Community Cloud URL at the top. |
+| 11 | Low | README app URL is a placeholder. | **Fixed:** live URL added at the top after deploying. |
 
 Earlier checks from the build session that the review did not need to repeat: stale `advisor_pick` / `cx_pick` values are reset when a filter removes that advisor or client. Transaction region comes from the fact row's advisor, so 2,410 post-departure transactions stay with the departed advisor's region. **Won't fix:** this is the Assignment 6/7 definition (see limitations).
 
