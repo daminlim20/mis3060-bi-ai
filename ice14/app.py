@@ -50,15 +50,31 @@ def curves_for(trades, prices):
 
 
 # ---------- sidebar ----------
-st.sidebar.header("Settings")
-live = st.sidebar.toggle("Try live prices (Yahoo Finance)", value=False,
-                         help="About 300 tickers: the download is slow. Falls back to the snapshot if it fails.")
-horizon_label = st.sidebar.radio("Holding period", list(m.HORIZONS), index=2)
-horizon_days = m.HORIZONS[horizon_label]
+with st.sidebar:
+    st.header("⚙️ Settings")
 
-trades_all, prices, source = load_all(live)
-analysts = sorted(trades_all["guest"].unique())
-chosen = st.sidebar.multiselect("Analysts to include", analysts, default=analysts)
+    st.subheader("Holding period")
+    horizon_label = st.selectbox("Sell the pick after", list(m.HORIZONS), index=2, label_visibility="collapsed")
+    horizon_days = m.HORIZONS[horizon_label]
+
+    st.subheader("Analysts")
+    trades_all, prices, source = load_all(st.session_state.get("live", False))
+    analysts = sorted(trades_all["guest"].unique())
+    counts = trades_all["guest"].value_counts()
+    mode = st.radio("Analysts", ["All analysts", "Choose analysts"], horizontal=True,
+                    label_visibility="collapsed")
+    if mode == "All analysts":
+        chosen = analysts
+        st.caption(f"All {len(analysts)} analysts · {len(trades_all)} mentions")
+    else:
+        chosen = st.multiselect("Pick one or more", analysts, placeholder="Type a name...",
+                                format_func=lambda g: f"{g} ({counts[g]})")
+
+    st.divider()
+    with st.expander("Data source"):
+        live = st.toggle("Try live prices (Yahoo Finance)", value=False, key="live",
+                         help="About 300 tickers: the download is slow. Falls back to the snapshot if it fails.")
+        st.caption(f"Using: {source}\n\nLast price date: {prices['date'].max():%Y-%m-%d}")
 
 # ---------- title and captions ----------
 st.title("📈 CNBC Halftime Report Final Trades: do the 2025 picks beat the market?")
@@ -97,9 +113,35 @@ c2.metric("Average return", pct(s["avg_return"]),
 c3.metric("Share that beat SPY", pct(s["hit_rate"], sign=False))
 c4.metric("Total P&L ($1,000 each)", money(s["pnl"]))
 
-# ---------- tabs ----------
-tab1, tab2, tab3, tab4 = st.tabs(["Holding period", "Follow the picks", "Analysts", "Mentions"])
 curve, port = curves_for(trades, prices)
+sig = m.excess_significance(r)
+risk = m.risk_metrics(port).set_index("strategy")
+
+st.markdown("##### Robustness and risk")
+d1, d2, d3, d4 = st.columns(4)
+d1.metric("Median return", pct(sig["median_return"]),
+          delta=f"{pct(sig['median_excess'])} vs SPY", delta_color="normal",
+          help="The middle mention. Unlike the average, a few huge winners can't pull it up.")
+if pd.isna(sig["p_value"]):
+    d2.metric("Is the gap vs SPY real?", "n/a", help="Needs at least 3 mentions.")
+else:
+    verdict = "Likely real" if sig["p_value"] < 0.05 else "Could be luck"
+    d2.metric("Is the gap vs SPY real?", verdict,
+              help="One-sample t-test of excess returns against zero. p below 0.05 means a gap this big "
+                   "would rarely happen by chance. Picks made in the same weeks move together, so treat it as a rough guide.")
+    d2.caption(f"p = {sig['p_value']:.3f} · t = {sig['t_stat']:.2f}")
+if not risk.empty:
+    pk, sp = risk.loc["Picks portfolio"], risk.loc["Same dollars in SPY"]
+    d3.metric("Sharpe ratio (follow the picks)", f"{pk['sharpe']:.2f}",
+              delta=f"{pk['sharpe'] - sp['sharpe']:+.2f} vs SPY ({sp['sharpe']:.2f})", delta_color="normal",
+              help="Return per unit of risk (annualized, risk-free rate 0). Higher is better.")
+    d4.metric("Max drawdown (follow the picks)", pct(pk["max_drawdown"], sign=False),
+              help="Worst fall from a peak to a low. Smaller (closer to 0%) is better.")
+    d4.caption(f"SPY: {pct(sp['max_drawdown'], sign=False)}")
+
+# ---------- tabs ----------
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["Holding period", "Follow the picks", "Analysts", "Mentions",
+                                        "🔎 Ticker lookup"])
 
 with tab1:
     if curve.empty or curve["mentions"].iloc[0] == 0:
@@ -153,6 +195,14 @@ with tab2:
         st.plotly_chart(fig, width="stretch")
         st.caption("$1,000 into every mention at its entry close, never sold. Companies that stop trading "
                    "(acquired or delisted) are carried at their last price.")
+        if not risk.empty:
+            st.markdown("**Risk-adjusted comparison** (time-weighted, so new money added each day doesn't count as gains)")
+            rt = risk.reset_index().rename(columns={"strategy": "Strategy", "total_return": "Time-weighted return",
+                                                    "ann_volatility": "Volatility (annual)", "sharpe": "Sharpe ratio",
+                                                    "max_drawdown": "Max drawdown"})
+            st.dataframe(rt.style.format({"Time-weighted return": "{:+.1%}", "Volatility (annual)": "{:.1%}",
+                                          "Sharpe ratio": "{:.2f}", "Max drawdown": "{:.1%}"}),
+                         hide_index=True, width="stretch")
 
 with tab3:
     min_n = st.slider("Minimum number of mentions per analyst", 1, 30, 5)
@@ -210,5 +260,72 @@ with tab4:
         st.dataframe(all_rows[cols].style.format(fmt), hide_index=True, width="stretch")
         st.download_button("Download as CSV", all_rows.to_csv(index=False).encode("utf-8"),
                            file_name=f"final_trades_{horizon_days or 'latest'}d.csv", mime="text/csv")
+
+with tab5:
+    picked = trades["ticker"].value_counts()
+    options = sorted(picked.index)
+    default = options.index(picked.index[0])
+    names = trades.drop_duplicates("ticker").set_index("ticker")["company"]
+    tk = st.selectbox("Search a ticker or company", options, index=default,
+                      format_func=lambda t: f"{t} · {names[t]} ({picked[t]} mentions)")
+    hist = prices[prices["ticker"].isin([tk, m.BENCH])].pivot_table(index="date", columns="ticker", values="close")
+    mine = trades[trades["ticker"] == tk].sort_values("episode_date")
+    res = r[r["ticker"] == tk].set_index("mention_id")
+
+    if tk not in hist.columns:
+        st.warning(f"No prices for {tk} in the data (it may have been acquired or delisted).")
+    else:
+        hist = hist.dropna(subset=[tk])
+        first, latest = hist[tk].iloc[0], hist[tk].iloc[-1]
+        n_res = len(res)
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Times picked", f"{len(mine)}", help=f"By {mine['guest'].nunique()} analyst(s)")
+        if n_res:
+            k2.metric(f"Avg return ({horizon_label.split(' (')[0]})", pct(res["return"].mean()),
+                      delta=f"{pct(res['excess'].mean())} vs SPY", delta_color="normal")
+            k3.metric("Picks that beat SPY", f"{int(res['beat_spy'].sum())} of {n_res}")
+        else:
+            k2.metric(f"Avg return ({horizon_label.split(' (')[0]})", "n/a")
+            k3.metric("Picks that beat SPY", "n/a")
+
+        spy_scaled = hist[m.BENCH] / hist[m.BENCH].iloc[0] * first
+        up = latest / first - 1
+        fig = go.Figure()
+        fig.add_scatter(x=hist.index, y=hist[tk], name=tk, line=dict(color=BLUE, width=2),
+                        hovertemplate="%{x|%b %d, %Y}: $%{y:,.2f}<extra>" + tk + "</extra>")
+        fig.add_scatter(x=hist.index, y=spy_scaled, name="SPY (scaled to same start)",
+                        line=dict(color=GRAY, width=2, dash="dot"),
+                        hovertemplate="%{x|%b %d, %Y}: $%{y:,.2f}<extra>SPY scaled</extra>")
+        entry_px = hist[tk].reindex(hist.index)
+        pos = hist.index.searchsorted(mine["episode_date"].values)
+        ok = pos < len(hist)
+        mk = mine[ok].copy()
+        mk["entry_date"] = hist.index[pos[ok]]
+        mk["px"] = entry_px.iloc[pos[ok]].values
+        mk["beat"] = mk["mention_id"].map(res["beat_spy"])
+        mk["label"] = mk["beat"].map({True: "Pick beat SPY", False: "Pick trailed SPY"}).fillna("Not scored yet")
+        for lab, col in [("Pick beat SPY", BLUE), ("Pick trailed SPY", ORANGE), ("Not scored yet", GRAY)]:
+            sub = mk[mk["label"] == lab]
+            if len(sub):
+                fig.add_scatter(x=sub["entry_date"], y=sub["px"], mode="markers", name=lab,
+                                marker=dict(color=col, size=11, line=dict(color="white", width=2)),
+                                customdata=sub[["guest"]], hovertemplate="%{x|%b %d, %Y}: picked by "
+                                "%{customdata[0]} at $%{y:,.2f}<extra></extra>")
+        fig.update_layout(title=f"{tk} is {'up' if up >= 0 else 'down'} {abs(up):.0%} since the start of 2025 "
+                                f"vs SPY {spy_scaled.iloc[-1] / first - 1:+.0%}",
+                          yaxis_tickprefix="$", hovermode="closest", legend_title_text="",
+                          xaxis_title=None, yaxis_title="Price (adjusted)")
+        st.plotly_chart(fig, width="stretch")
+        st.caption(f"Each dot is a Final Trade mention, colored by whether it beat SPY over {horizon_label.lower()}.")
+
+        tbl = mine[["mention_id", "episode_date", "guest"]].merge(
+            res[["entry_date", "exit_date", "return", "spy_return", "excess", "pnl"]],
+            left_on="mention_id", right_index=True, how="left").drop(columns="mention_id")
+        tbl.columns = ["Episode", "Analyst", "Bought", "Sold", "Return", "SPY return", "Excess", "P&L"]
+        st.dataframe(tbl.style.format({"Return": "{:+.1%}", "SPY return": "{:+.1%}", "Excess": "{:+.1%}",
+                                       "P&L": lambda v: "not scored" if pd.isna(v) else money(v),
+                                       "Episode": "{:%Y-%m-%d}", "Bought": "{:%Y-%m-%d}",
+                                       "Sold": "{:%Y-%m-%d}"}, na_rep="—"),
+                     hide_index=True, width="stretch")
 
 st.info("Educational analysis, not investment advice.")

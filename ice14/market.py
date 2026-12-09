@@ -186,3 +186,48 @@ def portfolio_curve(trades: pd.DataFrame, prices: pd.DataFrame) -> pd.DataFrame:
                         "picks_value": picks.values, "spy_value": spy.values})
     out = out[out["invested"] > 0].reset_index(drop=True)
     return out[cols]
+
+
+# ---------- extra metrics (added after ICE 14 for the improved app) ----------
+def risk_metrics(port: pd.DataFrame) -> pd.DataFrame:
+    """Risk-adjusted view of the follow-the-picks portfolio vs SPY, from portfolio_curve().
+    New money arrives on most days, so a day's return strips out that day's new $1,000s first:
+    day return = (value today - new money today) / value yesterday - 1  (a time-weighted return).
+    Returns one row per strategy with total_return, ann_volatility, sharpe (risk-free rate 0) and max_drawdown."""
+    cols = ["strategy", "total_return", "ann_volatility", "sharpe", "max_drawdown"]
+    if port is None or len(port) < 3:
+        return pd.DataFrame(columns=cols)
+    new_money = port["invested"].diff().fillna(0)
+    rows = []
+    for name, col in [("Picks portfolio", "picks_value"), ("Same dollars in SPY", "spy_value")]:
+        daily = ((port[col] - new_money) / port[col].shift(1) - 1).iloc[1:]
+        growth = (1 + daily).cumprod()                       # value of $1 invested at the start
+        drawdown = growth / growth.cummax() - 1
+        vol = daily.std() * 252 ** 0.5
+        rows.append({
+            "strategy": name,
+            "total_return": float(growth.iloc[-1] - 1),
+            "ann_volatility": float(vol),
+            "sharpe": float(daily.mean() * 252 / vol) if vol > 0 else float("nan"),
+            "max_drawdown": float(drawdown.min()),
+        })
+    return pd.DataFrame(rows, columns=cols)
+
+
+def excess_significance(r: pd.DataFrame) -> dict:
+    """Is the average excess return different from zero, or could it be luck?
+    One-sample t-test on the excess column (normal approximation for the p-value; fine with 100+ mentions).
+    Also returns the median return and median excess, which are not pulled around by a few huge winners."""
+    import math
+    out = {"mentions": int(len(r)), "median_return": float("nan"), "median_excess": float("nan"),
+           "t_stat": float("nan"), "p_value": float("nan")}
+    if r is None or len(r) == 0:
+        return out
+    x = r["excess"].astype(float)
+    out["median_return"] = float(r["return"].median())
+    out["median_excess"] = float(x.median())
+    if len(x) > 2 and x.std() > 0:
+        t = x.mean() / (x.std(ddof=1) / math.sqrt(len(x)))
+        out["t_stat"] = float(t)
+        out["p_value"] = float(math.erfc(abs(t) / math.sqrt(2)))   # two-sided
+    return out
