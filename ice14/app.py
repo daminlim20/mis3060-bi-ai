@@ -30,6 +30,13 @@ def pct(x: float, sign: bool = True) -> str:
     return f"{x:+.1%}" if sign else f"{x:.1%}"
 
 
+def plain(text: str):
+    """A plain-English summary box under a chart (only when the sidebar switch is on)."""
+    if explain:
+        with st.container(border=True):
+            st.markdown("💡 **In plain English:** " + text)
+
+
 @st.cache_data(ttl=6 * 60 * 60, show_spinner="Loading prices...")   # remember the result for 6 hours
 def load_all(live: bool):
     trades = m.load_trades()
@@ -69,6 +76,10 @@ with st.sidebar:
     else:
         chosen = st.multiselect("Pick one or more", analysts, placeholder="Type a name...",
                                 format_func=lambda g: f"{g} ({counts[g]})")
+
+    st.subheader("Help")
+    explain = st.toggle("Explain in plain English", value=True,
+                        help="Adds a short, plain-English summary under each chart.")
 
     st.divider()
     with st.expander("Data source"):
@@ -113,9 +124,38 @@ c2.metric("Average return", pct(s["avg_return"]),
 c3.metric("Share that beat SPY", pct(s["hit_rate"], sign=False))
 c4.metric("Total P&L ($1,000 each)", money(s["pnl"]))
 
+if explain:
+    beat_n = round(s["hit_rate"] * 10)
+    st.success(
+        f"**💡 The bottom line:** if you had put **$1,000 into every pick** and "
+        + ("held them until today" if horizon_days is None else f"sold after {horizon_label.split(' (')[0]}")
+        + f", the average pick made **{pct(s['avg_return'])}**, while simply "
+        f"buying the S&P 500 fund on the same days made **{pct(s['avg_spy_return'])}**. About "
+        f"**{beat_n} in 10** picks beat the market. "
+        + ("In other words, following the TV picks did *worse* than doing nothing special."
+           if s["avg_excess"] < 0 else "In other words, following the picks did *better* than the market."))
+
 curve, port = curves_for(trades, prices)
 sig = m.excess_significance(r)
 risk = m.risk_metrics(port).set_index("strategy")
+
+if explain:
+    with st.expander("📖 What do these terms mean?"):
+        st.markdown(
+            "- **Return**: how much your money grew. +10% means $1,000 became $1,100.\n"
+            "- **SPY / the market**: a fund that owns the 500 largest US companies. It's the simple "
+            "\"do nothing\" alternative to picking stocks.\n"
+            "- **Excess return / vs SPY**: the pick's return minus the market's return over the same days. "
+            "Positive means the pick did better than just buying the market.\n"
+            "- **Median**: the middle pick if you lined them all up from worst to best. A few huge winners "
+            "can't pull it up the way they pull up the average.\n"
+            "- **Is the gap real? (p-value)**: how likely a gap this big would be from pure luck. Below 0.05 "
+            "(5%) is usually treated as \"probably not luck\".\n"
+            "- **Sharpe ratio**: return earned for each unit of ups-and-downs. Higher means a smoother, "
+            "better-rewarded ride.\n"
+            "- **Max drawdown**: the worst drop from a high point before recovering: how painful the worst "
+            "stretch would have felt.\n"
+            "- **P&L**: profit and loss in dollars.")
 
 st.markdown("##### Robustness and risk")
 d1, d2, d3, d4 = st.columns(4)
@@ -162,6 +202,15 @@ with tab1:
                           hovertemplate="%{x} months: %{y:.1%}<extra>%{fullData.name}</extra>")
         fig.update_layout(yaxis_tickformat=".0%", xaxis_tickvals=curve["months"], hovermode="x unified")
         st.plotly_chart(fig, width="stretch")
+        plain(
+            f"This answers: *does waiting longer help?* Each dot is the average gain after holding a pick for 3, 6, "
+            f"9 or 12 months. **Blue** is the recommended stocks, **gray** is the S&P 500 over the same days. "
+            f"After 12 months the picks made **{pct(curve['avg_return'].iloc[-1])}** on average and the market made "
+            f"**{pct(curve['avg_spy_return'].iloc[-1])}**. "
+            + ("The gray line stays above the blue one, and the gap grows: holding the picks longer did not help them catch up."
+               if gap < 0 and abs(gap) > abs(curve['avg_excess'].iloc[0]) else
+               "The picks stay ahead of the market as you hold them longer." if gap > 0 else
+               "The picks trail the market, though the gap shrinks the longer you hold."))
         show = curve.rename(columns={"months": "Months", "trading_days": "Trading days", "mentions": "Mentions",
                                      "avg_return": "Avg return", "avg_spy_return": "Avg SPY return",
                                      "avg_excess": "Avg excess", "hit_rate": "Beat SPY", "pnl": "Total P&L"})
@@ -193,6 +242,14 @@ with tab2:
         fig.update_layout(title=title, yaxis_tickprefix="$", yaxis_tickformat=",.0f",
                           hovermode="x unified", legend_title_text="", xaxis_title=None, yaxis_title="Value")
         st.plotly_chart(fig, width="stretch")
+        plain(
+            f"Imagine you bought **$1,000 of every stock** the moment it was recommended, and never sold. "
+            f"The **dotted line** is how much money you'd have put in so far (it climbs as new picks arrive). "
+            f"The **blue line** is what those stocks are worth; the **gray line** is what the same money would be "
+            f"worth if you had bought the S&P 500 fund instead. Today you'd have put in **{money(inv)}**: "
+            f"the picks are worth **{money(pv)}** and the market fund **{money(sv)}**. "
+            + ("Following the picks came out ahead." if pv > sv else
+               "Simply buying the market would have left you better off, with less work."))
         st.caption("$1,000 into every mention at its entry close, never sold. Companies that stop trading "
                    "(acquired or delisted) are carried at their last price.")
         if not risk.empty:
@@ -225,6 +282,14 @@ with tab3:
         fig.update_layout(xaxis_tickformat="+.0%", height=max(300, 28 * len(by) + 120),
                           yaxis={"categoryorder": "array", "categoryarray": by["guest"].tolist()})
         st.plotly_chart(fig, width="stretch")
+        best, worst = by.iloc[-1], by.iloc[0]
+        plain(
+            f"Each bar is one analyst. It shows how much better (**blue, to the right**) or worse (**orange, to the "
+            f"left**) their picks did than the market, on average. **{best['guest']}** was best "
+            f"({pct(best['avg_excess'])} vs the market over {int(best['mentions'])} picks) and "
+            f"**{worst['guest']}** was worst ({pct(worst['avg_excess'])} over {int(worst['mentions'])} picks). "
+            f"Be careful with analysts who have only a few picks: a couple of lucky calls can put someone at the top. "
+            f"That's what the slider is for.")
         table = by.drop(columns="result").sort_values("avg_excess", ascending=False).rename(columns={
             "guest": "Analyst", "mentions": "Mentions", "avg_return": "Avg return",
             "avg_excess": "Avg excess", "hit_rate": "Beat SPY", "pnl": "Total P&L"})
@@ -242,6 +307,12 @@ with tab4:
                       hovertemplate="%{x}: %{y} mentions<extra></extra>")
     fig.update_layout(xaxis_tickformat="+.0%", yaxis_title="Mentions", bargap=0.02)
     st.plotly_chart(fig, width="stretch")
+    plain(
+        f"Each bar counts how many picks landed in a range of results **compared with the market**. "
+        f"The **dashed line is zero**: bars to the right beat the market, bars to the left fell short. "
+        f"Here **{(r['excess'] > 0).sum()} of {len(r)}** picks ({(r['excess'] > 0).mean():.0%}) are to the right. "
+        f"The long tail on the right is a handful of big winners; they are why the *average* pick looks "
+        f"better than the *typical* one.")
 
     cols = ["episode_date", "guest", "ticker", "company", "entry_date", "exit_date",
             "return", "spy_return", "excess", "pnl"]
@@ -316,6 +387,15 @@ with tab5:
                           yaxis_tickprefix="$", hovermode="closest", legend_title_text="",
                           xaxis_title=None, yaxis_title="Price (adjusted)")
         st.plotly_chart(fig, width="stretch")
+        plain(
+            f"The **blue line** is {tk}'s share price; the **dotted gray line** shows what the same money in the "
+            f"S&P 500 (SPY) would have done. Each **dot** is a day an analyst recommended {tk} on TV. "
+            + (f"Of the {n_res} recommendations we can score, **{int(res['beat_spy'].sum())}** did better than "
+               f"simply owning the market ({horizon_label.split(' (')[0].lower()}), and on average they made "
+               f"**{pct(res['return'].mean())}** vs **{pct(res['spy_return'].mean())}** for the market. "
+               if n_res else "None of these recommendations has been held long enough to score yet. ")
+            + ("Orange dots near the top of the line mean the stock was recommended after it had already gone up."
+               if n_res and res['beat_spy'].mean() < 0.5 else ""))
         st.caption(f"Each dot is a Final Trade mention, colored by whether it beat SPY over {horizon_label.lower()}.")
 
         tbl = mine[["mention_id", "episode_date", "guest"]].merge(
